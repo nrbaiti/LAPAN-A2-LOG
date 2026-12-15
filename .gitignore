@@ -1,0 +1,11 @@
+2026/
+data_log_ekstrak/
+parsed_output/*.csv
+
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+.env
+.streamlit/secrets.toml
