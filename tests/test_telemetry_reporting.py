@@ -16,6 +16,7 @@ from test import (
     parse_pcu_fields,
     update_csv_with_new_files,
 )
+from weekly_analysis import build_weekly_summary
 
 
 class TelemetryParserTests(unittest.TestCase):
@@ -149,6 +150,61 @@ class DailyReportTimeTests(unittest.TestCase):
 
         self.assertEqual(str(actual.iloc[0]), "2026-11-23 06:10:03")
         self.assertEqual(str(actual.iloc[1]), "2026-11-23 06:11:00")
+
+
+class WeeklyAnalysisTests(unittest.TestCase):
+    def test_builds_monday_to_sunday_medians_and_calendar_week_changes(self):
+        frame = pd.DataFrame(
+            {
+                "report_time": [
+                    "2026-01-05 10:00:00",
+                    "2026-01-06 10:00:00",
+                    "2026-01-12 10:00:00",
+                    "2026-01-26 10:00:00",
+                    "2037-01-14 10:13:57",
+                ],
+                "pass_start_time": [
+                    "2026-01-05 10:00:00",
+                    "2026-01-05 10:00:00",
+                    "2026-01-12 10:00:00",
+                    "2026-01-26 10:00:00",
+                    "2026-10-21 07:18:50",
+                ],
+                "telemetry_type": ["PCU"] * 5,
+                "pass_id": ["pass-1", "pass-2", "pass-3", "pass-4", "pass-5"],
+                "sample": [1.0, 3.0, 4.0, 8.0, 999.0],
+            }
+        )
+
+        summary, excluded_rows = build_weekly_summary(frame, "sample")
+        weeks = summary.set_index("week_start")
+
+        self.assertEqual(excluded_rows, 1)
+        self.assertEqual(weeks.loc[pd.Timestamp("2026-01-05"), "sample_count"], 2)
+        self.assertEqual(weeks.loc[pd.Timestamp("2026-01-05"), "median_value"], 2.0)
+        self.assertEqual(weeks.loc[pd.Timestamp("2026-01-12"), "median_change"], 2.0)
+        self.assertEqual(
+            weeks.loc[pd.Timestamp("2026-01-12"), "median_change_percent"],
+            100.0,
+        )
+        self.assertEqual(weeks.loc[pd.Timestamp("2026-01-19"), "sample_count"], 0)
+        self.assertTrue(pd.isna(weeks.loc[pd.Timestamp("2026-01-26"), "median_change"]))
+
+    def test_zero_previous_median_has_no_percentage_change(self):
+        frame = pd.DataFrame(
+            {
+                "report_time": ["2026-01-05", "2026-01-12"],
+                "telemetry_type": ["PCU", "PCU"],
+                "pass_id": ["pass-1", "pass-2"],
+                "sample": [0.0, 5.0],
+            }
+        )
+
+        summary, excluded_rows = build_weekly_summary(frame, "sample")
+
+        self.assertEqual(excluded_rows, 0)
+        self.assertTrue(pd.isna(summary.iloc[1]["median_change_percent"]))
+        self.assertEqual(summary.iloc[1]["median_change"], 5.0)
 
 
 if __name__ == "__main__":
