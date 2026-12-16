@@ -5,6 +5,7 @@ import plotly.express as px
 import streamlit as st
 
 from daily_report import FIELD_LABELS
+from telemetry_time import report_times
 
 
 OVERVIEW_FIELDS = {
@@ -80,26 +81,11 @@ OVERVIEW_FIELDS = {
 }
 
 
-def _overview_report_times(data: pd.DataFrame) -> pd.Series:
-    fallback = pd.to_datetime(data["timestamp_log"], format="mixed", errors="coerce")
-    if "pcu_system_time" not in data.columns:
-        return fallback
-
-    pcu_time_text = data["pcu_system_time"].astype("string").str.slice(0, 19)
-    pcu_times = pd.to_datetime(
-        pcu_time_text,
-        format="%Y-%m-%d %H:%M:%S",
-        errors="coerce",
-    )
-    is_pcu = data["telemetry_type"].astype(str).eq("PCU")
-    return pcu_times.where(is_pcu, fallback).fillna(fallback)
-
-
 def prepare_overview_data(
     data: pd.DataFrame,
 ) -> tuple[pd.DataFrame, pd.Timestamp | None, int]:
     overview = data.copy()
-    overview["report_time"] = _overview_report_times(overview)
+    overview["report_time"] = report_times(overview)
     if "pass_start_time" in overview.columns:
         pass_start = pd.to_datetime(
             overview["pass_start_time"],

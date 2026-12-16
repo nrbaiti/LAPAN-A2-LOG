@@ -4,7 +4,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from daily_report import report_times
+from telemetry_time import report_times
 
 
 PASS_TIMESTAMP_TOLERANCE = pd.Timedelta(days=7)

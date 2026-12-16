@@ -6,6 +6,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from telemetry_time import report_times
 
 FIELD_LABELS = {
     "p_sol_0_w": "Panel surya 1 [W]",
@@ -84,21 +85,6 @@ for axis in ("x", "y", "z", "lpn"):
     FIELD_LABELS[f"wheel_{axis}_temperature_c"] = (
         f"Wheel {axis.upper()} temperatur [°C]"
     )
-
-
-def report_times(data: pd.DataFrame) -> pd.Series:
-    fallback = pd.to_datetime(data["timestamp_log"], format="mixed", errors="coerce")
-    if "pcu_system_time" not in data.columns:
-        return fallback
-
-    pcu_time_text = data["pcu_system_time"].astype("string").str.slice(0, 19)
-    pcu_times = pd.to_datetime(
-        pcu_time_text,
-        format="%Y-%m-%d %H:%M:%S",
-        errors="coerce",
-    )
-    is_pcu = data["telemetry_type"].astype(str).eq("PCU")
-    return pcu_times.where(is_pcu, fallback).fillna(fallback)
 
 
 def _format_date_id(day: date) -> str:
