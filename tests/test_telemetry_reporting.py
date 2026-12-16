@@ -9,12 +9,17 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from daily_report import _report_times
+from daily_report import report_times
 from test import (
     latest_source_month,
     parse_acs_fields,
     parse_pcu_fields,
     update_csv_with_new_files,
+)
+from telemetry_overview import (
+    build_overview_snapshot,
+    build_recent_coverage,
+    prepare_overview_data,
 )
 from weekly_analysis import build_weekly_summary
 
@@ -146,7 +151,7 @@ class DailyReportTimeTests(unittest.TestCase):
             }
         )
 
-        actual = _report_times(data)
+        actual = report_times(data)
 
         self.assertEqual(str(actual.iloc[0]), "2026-11-23 06:10:03")
         self.assertEqual(str(actual.iloc[1]), "2026-11-23 06:11:00")
@@ -205,6 +210,86 @@ class WeeklyAnalysisTests(unittest.TestCase):
         self.assertEqual(excluded_rows, 0)
         self.assertTrue(pd.isna(summary.iloc[1]["median_change_percent"]))
         self.assertEqual(summary.iloc[1]["median_change"], 5.0)
+
+
+class TelemetryOverviewTests(unittest.TestCase):
+    def setUp(self):
+        self.data = pd.DataFrame(
+            {
+                "telemetry_type": ["PCU", "PCU", "GPS", "PCU"],
+                "timestamp_log": [
+                    "2026-01-01 10:00:00",
+                    "2026-01-07 10:00:00",
+                    "2026-01-07 11:00:00",
+                    "2037-01-14 10:13:57",
+                ],
+                "pcu_system_time": [None, "2026-01-07 10:01:00", None, None],
+                "pass_start_time": [
+                    "2026-01-01 10:00:00",
+                    "2026-01-07 10:00:00",
+                    "2026-01-07 10:30:00",
+                    "2026-10-21 07:18:50",
+                ],
+                "pass_id": ["pass-1", "pass-2", "pass-2", "pass-3"],
+                "ground_station": ["Biak", "Biak", "Biak", "Biak"],
+                "p_sol_total_w": [1.0, 3.0, None, 999.0],
+                "p_sol_0_w": [2.0, None, None, 999.0],
+                "pdop": [None, None, 2.5, None],
+            }
+        )
+
+    def test_overview_excludes_anomalous_time_and_uses_pcu_system_time(self):
+        overview, latest_time, excluded_rows = prepare_overview_data(self.data)
+
+        self.assertEqual(excluded_rows, 1)
+        self.assertEqual(latest_time, pd.Timestamp("2026-01-07 11:00:00"))
+        self.assertEqual(len(overview), 3)
+        self.assertEqual(
+            overview.loc[overview["telemetry_type"] == "PCU", "report_time"].max(),
+            pd.Timestamp("2026-01-07 10:01:00"),
+        )
+
+    def test_snapshot_shows_latest_reading_with_station_and_pass(self):
+        overview, _, _ = prepare_overview_data(self.data)
+
+        snapshot = build_overview_snapshot(overview)
+        latest_panel = snapshot[
+            (snapshot["Sistem"] == "PCU")
+            & (snapshot["Parameter"] == "Total daya panel surya [W]")
+        ].iloc[0]
+        gps_pdop = snapshot[
+            (snapshot["Sistem"] == "GPS") & (snapshot["Parameter"] == "GPS PDOP")
+        ].iloc[0]
+        latest_panel_1 = snapshot[
+            (snapshot["Sistem"] == "PCU")
+            & (snapshot["Parameter"] == "Panel surya 1 [W]")
+        ].iloc[0]
+
+        self.assertEqual(latest_panel["Nilai terakhir"], "3.0")
+        self.assertEqual(latest_panel["Stasiun"], "Biak")
+        self.assertEqual(latest_panel["Pass"], "pass-2")
+        self.assertEqual(gps_pdop["Nilai terakhir"], "2.5")
+        self.assertEqual(latest_panel_1["Nilai terakhir"], "2.0")
+        self.assertEqual(
+            latest_panel_1["Waktu"],
+            pd.Timestamp("2026-01-01 10:00:00"),
+        )
+
+    def test_recent_coverage_has_seven_days_and_counts_each_subsystem(self):
+        overview, latest_time, _ = prepare_overview_data(self.data)
+
+        coverage = build_recent_coverage(overview, latest_time)
+        coverage_by_day = coverage.set_index("Hari")
+
+        self.assertEqual(len(coverage), 7)
+        self.assertEqual(
+            coverage_by_day.loc[pd.Timestamp("2026-01-07"), "PCU"],
+            1,
+        )
+        self.assertEqual(
+            coverage_by_day.loc[pd.Timestamp("2026-01-07"), "GPS"],
+            1,
+        )
 
 
 if __name__ == "__main__":

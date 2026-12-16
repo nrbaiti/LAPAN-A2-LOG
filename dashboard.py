@@ -9,8 +9,9 @@ import plotly.express as px
 import streamlit as st
 
 from daily_report import render_daily_report
+from telemetry_overview import render_telemetry_overview
 from test import latest_source_month, update_csv_with_new_files
-from weekly_analysis import build_weekly_summary
+from weekly_analysis import render_weekly_analysis
 
 
 st.set_page_config(page_title="LAPAN-A2 Telemetry", layout="wide")
@@ -165,7 +166,9 @@ def load_csv(contents: bytes) -> pd.DataFrame:
 
 
 st.title("Dashboard Telemetri LAPAN-A2")
-st.caption("Eksplorasi telemetri LAPAN-A2 berdasarkan pass atau laporan harian.")
+st.caption(
+    "Eksplorasi per pass, laporan harian, perubahan mingguan, dan ikhtisar telemetry."
+)
 
 uploaded_file = st.sidebar.file_uploader("Unggah CSV telemetry", type=["csv"])
 st.sidebar.caption(f"Folder log/LTT bulan terbaru: {SOURCE_DATA_PATH}")
@@ -248,12 +251,23 @@ data.loc[data["ground_station"] == "", "ground_station"] = "Tidak diketahui"
 
 selected_page = st.sidebar.segmented_control(
     "Tampilan",
-    ["Analisis per pass", "Laporan harian"],
+    [
+        "Analisis per pass",
+        "Laporan harian",
+        "Analisis mingguan",
+        "Ikhtisar telemetri",
+    ],
     default="Analisis per pass",
     key="dashboard_page",
 )
 if selected_page == "Laporan harian":
     render_daily_report(data)
+    st.stop()
+if selected_page == "Analisis mingguan":
+    render_weekly_analysis(data, DISPLAY_NAMES)
+    st.stop()
+if selected_page == "Ikhtisar telemetri":
+    render_telemetry_overview(data)
     st.stop()
 
 station_options = [
@@ -1079,210 +1093,6 @@ st.download_button(
     file_name="telemetri_lapan_a2_tersaring.csv",
     mime="text/csv",
 )
-
-st.markdown("---")
-st.subheader("Analisis perubahan telemetri mingguan")
-st.caption(
-    "Analisis mengikuti pilihan ground station dan jenis telemetry di sidebar, "
-    "mencakup semua pass serta seluruh rentang tanggal yang tersedia. "
-    "Pilih satu jenis telemetry dan parameter agar sumber pengukuran tidak tercampur. "
-    "Minggu dihitung Senin–Minggu; untuk PCU, System Time digunakan jika tersedia."
-)
-
-weekly_scope = station_scope[
-    station_scope["telemetry_type"].astype(str).isin(selected_types)
-].copy()
-weekly_type_options = []
-weekly_metrics_by_type = {}
-for telemetry_type, telemetry_frame in weekly_scope.groupby("telemetry_type"):
-    available_metrics = [
-        column
-        for column in telemetry_frame.select_dtypes(include="number").columns
-        if telemetry_frame[column].notna().any()
-        and column not in {"gps_week", "gps_sow_s", "gps_utc_s", "sts_seq_num"}
-    ]
-    if available_metrics:
-        weekly_type_options.append(str(telemetry_type))
-        weekly_metrics_by_type[str(telemetry_type)] = available_metrics
-
-if not weekly_type_options:
-    st.info("Tidak ada parameter numerik untuk analisis mingguan pada filter ini.")
-else:
-    preferred_type_index = (
-        weekly_type_options.index("PCU") if "PCU" in weekly_type_options else 0
-    )
-    weekly_type = st.selectbox(
-        "Jenis telemetry untuk analisis mingguan",
-        weekly_type_options,
-        index=preferred_type_index,
-        key="weekly_telemetry_type",
-    )
-    type_metrics = weekly_metrics_by_type[weekly_type]
-    preferred_metric = next(
-        (
-            candidate
-            for candidate in ("p_sol_total_w", "batt_1_ma", "css_x_plus_ma")
-            if candidate in type_metrics
-        ),
-        type_metrics[0],
-    )
-    selected_weekly_metric = st.selectbox(
-        "Parameter yang dianalisis",
-        type_metrics,
-        index=type_metrics.index(preferred_metric),
-        format_func=lambda column: DISPLAY_NAMES.get(column, column),
-        key="weekly_telemetry_metric",
-    )
-
-    weekly_input = weekly_scope[
-        weekly_scope["telemetry_type"].astype(str) == weekly_type
-    ].copy()
-    weekly_input["report_time"] = matching_timestamp(weekly_input)
-    weekly_summary, excluded_weekly_timestamps = build_weekly_summary(
-        weekly_input,
-        selected_weekly_metric,
-    )
-    if excluded_weekly_timestamps:
-        st.warning(
-            f"{excluded_weekly_timestamps:,} baris dikecualikan karena timestamp "
-            "telemetrinya berbeda lebih dari 7 hari dari waktu awal pass. "
-            "Ini mencegah timestamp anomali menggeser analisis ke minggu yang salah."
-        )
-
-    observed_weekly = weekly_summary[weekly_summary["sample_count"] > 0].copy()
-    if observed_weekly.empty:
-        st.info("Belum ada nilai dan timestamp valid untuk parameter ini.")
-    else:
-        weekly_range_options = {
-            "8 minggu terakhir": 8,
-            "12 minggu terakhir": 12,
-            "26 minggu terakhir": 26,
-            "52 minggu terakhir": 52,
-            "Seluruh periode": None,
-        }
-        selected_week_range = st.selectbox(
-            "Rentang minggu yang ditampilkan",
-            list(weekly_range_options),
-            index=1,
-            key="weekly_display_range",
-        )
-        weeks_to_show = weekly_range_options[selected_week_range]
-        visible_weekly = (
-            weekly_summary.tail(weeks_to_show)
-            if weeks_to_show is not None
-            else weekly_summary
-        )
-        visible_observed = visible_weekly[
-            visible_weekly["sample_count"] > 0
-        ].copy()
-
-        latest_week = observed_weekly.iloc[-1]
-        summary_columns = st.columns(3)
-        summary_columns[0].metric(
-            "Median minggu terbaru",
-            f"{latest_week['median_value']:,.4g}",
-            border=True,
-        )
-        summary_columns[1].metric(
-            "Sampel minggu terbaru",
-            f"{int(latest_week['sample_count']):,}",
-            border=True,
-        )
-        if (
-            latest_week["previous_week_samples"] > 0
-            and pd.notna(latest_week["median_change"])
-        ):
-            change_text = f"{latest_week['median_change']:+,.4g}"
-            if pd.notna(latest_week["median_change_percent"]):
-                change_text += f" ({latest_week['median_change_percent']:+.2f}%)"
-            else:
-                change_text += " (persentase tidak dihitung karena median minggu sebelumnya 0)"
-        else:
-            change_text = "Tidak ada data minggu sebelumnya"
-        summary_columns[2].metric(
-            "Perubahan vs minggu kalender sebelumnya",
-            change_text,
-            border=True,
-        )
-
-        weekly_chart_data = visible_weekly[
-            ["week_start", "median_value"]
-        ].rename(
-            columns={
-                "week_start": "Awal minggu",
-                "median_value": "Median mingguan",
-            }
-        )
-        median_figure = px.line(
-            weekly_chart_data,
-            x="Awal minggu",
-            y="Median mingguan",
-            markers=True,
-            title=f"Median mingguan — {DISPLAY_NAMES.get(selected_weekly_metric, selected_weekly_metric)}",
-        )
-        st.plotly_chart(
-            median_figure,
-            width="stretch",
-            alt=f"Median mingguan {DISPLAY_NAMES.get(selected_weekly_metric, selected_weekly_metric)}",
-        )
-
-        weekly_changes = visible_observed.dropna(
-            subset=["median_change_percent"]
-        ).copy()
-        if not weekly_changes.empty:
-            change_figure = px.bar(
-                weekly_changes,
-                x="week_start",
-                y="median_change_percent",
-                title="Perubahan median terhadap minggu kalender sebelumnya",
-                labels={
-                    "week_start": "Awal minggu",
-                    "median_change_percent": "Perubahan median [%]",
-                },
-            )
-            st.plotly_chart(
-                change_figure,
-                width="stretch",
-                alt="Persentase perubahan median dari minggu kalender sebelumnya",
-            )
-        else:
-            st.info(
-                "Belum ada minggu berurutan dengan data yang cukup untuk menghitung "
-                "perubahan persentase."
-            )
-
-        weekly_table = visible_observed[
-            [
-                "week_start",
-                "sample_count",
-                "pass_count",
-                "median_value",
-                "previous_week_samples",
-                "median_change",
-                "median_change_percent",
-            ]
-        ].rename(
-            columns={
-                "week_start": "Awal minggu",
-                "sample_count": "Jumlah sampel",
-                "pass_count": "Jumlah pass",
-                "median_value": "Median mingguan",
-                "previous_week_samples": "Sampel minggu sebelumnya",
-                "median_change": "Selisih median vs minggu sebelumnya",
-                "median_change_percent": "Perubahan median [%]",
-            }
-        )
-        st.dataframe(
-            weekly_table,
-            hide_index=True,
-            alt="Ringkasan perubahan parameter telemetri per minggu",
-        )
-        st.caption(
-            "Perubahan dihitung terhadap minggu kalender sebelumnya (Senin–Minggu), "
-            "bukan minggu terakhir yang kebetulan memiliki data. Median lebih tahan "
-            "terhadap pencilan; sampel kosong ditampilkan sebagai jeda. Nilai naik/turun "
-            "adalah perubahan telemetri, bukan penilaian kesehatan satelit."
-        )
 
 st.markdown("---")
 st.caption("© 2026 Created by weirDemigod")

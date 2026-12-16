@@ -86,7 +86,7 @@ for axis in ("x", "y", "z", "lpn"):
     )
 
 
-def _report_times(data: pd.DataFrame) -> pd.Series:
+def report_times(data: pd.DataFrame) -> pd.Series:
     fallback = pd.to_datetime(data["timestamp_log"], format="mixed", errors="coerce")
     if "pcu_system_time" not in data.columns:
         return fallback
@@ -213,7 +213,7 @@ def render_daily_report(data: pd.DataFrame) -> None:
     )
 
     report_data = data.copy()
-    report_data["report_time"] = _report_times(report_data)
+    report_data["report_time"] = report_times(report_data)
     if "ground_station" not in report_data.columns:
         report_data["ground_station"] = "Tidak diketahui"
     report_data["ground_station"] = (
