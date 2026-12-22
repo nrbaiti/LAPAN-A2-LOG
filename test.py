@@ -42,6 +42,7 @@ LTT_COORDINATE_COLUMNS = {
     "DENAngMom": "ltt_n_angmom_de",
     "AZNAngMom": "ltt_n_angmom_az",
 }
+PASS_TIMESTAMP_TOLERANCE = pd.Timedelta(days=7)
 
 
 def extract_float(pattern: str, text: str) -> float | None:
@@ -354,6 +355,31 @@ def parse_source_file(fp: Path) -> list[dict]:
     return all_rows
 
 
+def exclude_timestamp_anomalies(
+    frame: pd.DataFrame,
+) -> tuple[pd.DataFrame, int]:
+    required_columns = {"timestamp_log", "pass_start_time"}
+    if frame.empty or not required_columns.issubset(frame.columns):
+        return frame.copy(), 0
+
+    timestamps = pd.to_datetime(
+        frame["timestamp_log"],
+        format="mixed",
+        errors="coerce",
+    )
+    pass_starts = pd.to_datetime(
+        frame["pass_start_time"],
+        format="mixed",
+        errors="coerce",
+    )
+    mismatched = (
+        timestamps.notna()
+        & pass_starts.notna()
+        & ((timestamps - pass_starts).abs() > PASS_TIMESTAMP_TOLERANCE)
+    )
+    return frame.loc[~mismatched].copy(), int(mismatched.sum())
+
+
 def _sort_telemetry_rows(frame: pd.DataFrame) -> pd.DataFrame:
     if not frame.empty:
         frame["timestamp_log"] = pd.to_datetime(
@@ -408,9 +434,14 @@ def build_single_pass_csv(input_dir: str, output_csv: str = "all_passes_telemetr
         all_rows.extend(parse_source_file(fp))
 
     df = pd.DataFrame(all_rows)
+    df, excluded_anomaly_rows = exclude_timestamp_anomalies(df)
     df = _sort_telemetry_rows(df)
     _write_csv_atomically(df, out_file)
-    print(f"Berhasil membuat 1 file CSV: {out_file} | Total baris: {len(df)} | Total kolom: {len(df.columns)}")
+    print(
+        f"Berhasil membuat 1 file CSV: {out_file} | "
+        f"Total baris: {len(df)} | Total kolom: {len(df.columns)}"
+    )
+    print(f"Baris timestamp anomali dikecualikan: {excluded_anomaly_rows:,}")
     return df
 
 
@@ -430,9 +461,13 @@ def update_csv_with_new_files(
                 f"CSV tidak memiliki kolom source_file: {out_file}"
             )
         known_files = set(existing_rows["source_file"].dropna().astype(str))
+        existing_rows, excluded_existing_rows = exclude_timestamp_anomalies(
+            existing_rows
+        )
     else:
         existing_rows = pd.DataFrame()
         known_files = set()
+        excluded_existing_rows = 0
 
     source_files = {}
     for fp in sorted(in_path.rglob("*.txt")):
@@ -448,6 +483,9 @@ def update_csv_with_new_files(
         fp for name, fp in source_files.items() if name not in known_files
     ]
     if not new_files:
+        if excluded_existing_rows:
+            existing_rows = _sort_telemetry_rows(existing_rows)
+            _write_csv_atomically(existing_rows, out_file)
         return 0, 0, len(existing_rows)
 
     added_rows = []
@@ -459,16 +497,22 @@ def update_csv_with_new_files(
                 "File log/LTT ditemukan, tetapi tidak ada sampel telemetry "
                 "yang dapat diparsing."
             )
+        if excluded_existing_rows:
+            existing_rows = _sort_telemetry_rows(existing_rows)
+            _write_csv_atomically(existing_rows, out_file)
         return len(new_files), 0, len(existing_rows)
 
+    parsed_rows, _ = exclude_timestamp_anomalies(
+        pd.DataFrame(added_rows)
+    )
     combined_rows = pd.concat(
-        [existing_rows, pd.DataFrame(added_rows)],
+        [existing_rows, parsed_rows],
         ignore_index=True,
         sort=False,
     )
     combined_rows = _sort_telemetry_rows(combined_rows)
     _write_csv_atomically(combined_rows, out_file)
-    return len(new_files), len(added_rows), len(combined_rows)
+    return len(new_files), len(parsed_rows), len(combined_rows)
 
 
 if __name__ == "__main__":

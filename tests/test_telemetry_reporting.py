@@ -11,6 +11,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from daily_report import report_times
 from test import (
+    build_single_pass_csv,
     latest_source_month,
     parse_acs_fields,
     parse_pcu_fields,
@@ -118,6 +119,49 @@ Angular Momentum   : 5446
             ].iloc[0],
             1.0,
         )
+
+    def test_full_build_excludes_ltt_timestamp_far_from_pass_start(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "20261021_071850ltt_Rancabungur.txt"
+            source.write_text(
+                "| Time | CSS_XP |\n"
+                "| 2037-01-14 10:13:57 | 99.0 |\n"
+                "| 2026-10-21 07:19:00 | 1.0 |\n",
+                encoding="utf-8",
+            )
+            output = root / "parsed_output" / "all.csv"
+
+            result = build_single_pass_csv(str(root), str(output))
+
+            self.assertEqual(len(result), 1)
+            self.assertEqual(result.iloc[0]["timestamp_log"], pd.Timestamp("2026-10-21 07:19:00"))
+            self.assertEqual(pd.read_csv(output).iloc[0]["ltt_css_xp"], 1.0)
+
+    def test_incremental_update_removes_anomaly_already_in_csv(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_dir = root / "2026"
+            source_dir.mkdir()
+            output_csv = root / "parsed_output" / "all.csv"
+            output_csv.parent.mkdir()
+            pd.DataFrame(
+                [
+                    {
+                        "pass_id": "20261021_071850_Rancabungur",
+                        "pass_start_time": "2026-10-21 07:18:50",
+                        "source_file": "20261021_071850ltt_Rancabungur.txt",
+                        "timestamp_log": "2037-01-14 10:13:57",
+                        "telemetry_type": "LTT",
+                    }
+                ]
+            ).to_csv(output_csv, index=False)
+
+            result = update_csv_with_new_files(str(source_dir), str(output_csv))
+            refreshed = pd.read_csv(output_csv)
+
+        self.assertEqual(result, (0, 0, 0))
+        self.assertTrue(refreshed.empty)
 
     def test_latest_source_month_tracks_newest_available_month(self):
         with TemporaryDirectory() as temp_dir:
