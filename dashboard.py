@@ -12,6 +12,7 @@ from daily_report import render_daily_report
 from telemetry_overview import render_telemetry_overview
 from test import latest_source_month, update_csv_with_new_files
 from weekly_analysis import render_weekly_analysis
+from weekly_report import render_weekly_report
 
 
 st.set_page_config(page_title="LAPAN-A2 Telemetry", layout="wide")
@@ -255,6 +256,7 @@ selected_page = st.sidebar.segmented_control(
         "Analisis per pass",
         "Laporan harian",
         "Analisis mingguan",
+        "Laporan mingguan",
         "Ikhtisar telemetri",
     ],
     default="Analisis per pass",
@@ -265,6 +267,9 @@ if selected_page == "Laporan harian":
     st.stop()
 if selected_page == "Analisis mingguan":
     render_weekly_analysis(data, DISPLAY_NAMES)
+    st.stop()
+if selected_page == "Laporan mingguan":
+    render_weekly_report(data)
     st.stop()
 if selected_page == "Ikhtisar telemetri":
     render_telemetry_overview(data)

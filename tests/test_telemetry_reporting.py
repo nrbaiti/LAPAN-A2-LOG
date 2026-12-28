@@ -2,6 +2,7 @@ import unittest
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from io import BytesIO
 
 import pandas as pd
 
@@ -23,6 +24,12 @@ from telemetry_overview import (
     prepare_overview_data,
 )
 from weekly_analysis import build_weekly_summary
+from weekly_report import (
+    build_weekly_report_docx,
+    format_week_label,
+    prepare_weekly_report,
+    weekly_report_filename,
+)
 
 
 class TelemetryParserTests(unittest.TestCase):
@@ -254,6 +261,239 @@ class WeeklyAnalysisTests(unittest.TestCase):
         self.assertEqual(excluded_rows, 0)
         self.assertTrue(pd.isna(summary.iloc[1]["median_change_percent"]))
         self.assertEqual(summary.iloc[1]["median_change"], 5.0)
+
+
+class WeeklyReportTests(unittest.TestCase):
+    def setUp(self):
+        self.data = pd.DataFrame(
+            {
+                "timestamp_log": [
+                    "2026-12-07 10:00:00",
+                    "2026-12-14 10:00:00",
+                    "2037-01-14 10:13:57",
+                ],
+                "pcu_system_time": [
+                    "2026-12-07 10:01:00",
+                    "2026-12-14 10:01:00",
+                    None,
+                ],
+                "pass_start_time": [
+                    "2026-12-07 10:00:00",
+                    "2026-12-14 10:00:00",
+                    "2026-12-15 07:18:50",
+                ],
+                "telemetry_type": ["PCU", "PCU", "PCU"],
+                "pass_id": ["pass-1", "pass-2", "pass-anomaly"],
+                "ground_station": ["Biak", "Biak", "Biak"],
+                "u_umpb_v": [15.8, 16.0, 999.0],
+                "i_umpb_ma": [900.0, 1000.0, 9999.0],
+            }
+        )
+
+    def test_week_report_excludes_timestamp_anomaly_and_compares_previous_week(self):
+        report = prepare_weekly_report(self.data, pd.Timestamp("2026-12-14"))
+
+        self.assertEqual(report.excluded_timestamp_rows, 1)
+        self.assertEqual(len(report.current), 1)
+        self.assertEqual(report.current.iloc[0]["pass_id"], "pass-2")
+        self.assertEqual(len(report.previous), 1)
+        voltage = report.metric_summary.loc[
+            report.metric_summary["Parameter"] == "Tegangan UMPB [V]"
+        ].iloc[0]
+        self.assertEqual(voltage["Median minggu ini"], 16.0)
+        self.assertEqual(voltage["Median minggu sebelumnya"], 15.8)
+        self.assertEqual(voltage["Pass minggu ini"], 1)
+        self.assertEqual(voltage["Pass minggu sebelumnya"], 1)
+        self.assertTrue(pd.isna(voltage["CI95% perubahan median antar-pass bawah"]))
+        self.assertAlmostEqual(
+            voltage["Perubahan median [%]"], (16.0 / 15.8 - 1) * 100
+        )
+        self.assertEqual(voltage["P10 minggu ini"], 16.0)
+        self.assertEqual(voltage["P90 minggu ini"], 16.0)
+        self.assertEqual(voltage["Nilai awal"], 16.0)
+        self.assertEqual(voltage["Nilai akhir"], 16.0)
+
+    def test_docx_contains_week_period_and_does_not_infer_command_success(self):
+        report = prepare_weekly_report(self.data, pd.Timestamp("2026-12-14"))
+        content = build_weekly_report_docx(report)
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / weekly_report_filename(report.week_start)
+            path.write_bytes(content)
+            self.assertTrue(path.is_file())
+            self.assertIn("Week_3.docx", path.name)
+
+        from zipfile import ZipFile
+        from xml.etree import ElementTree
+
+        with ZipFile(BytesIO(content)) as archive:
+            document_xml = ElementTree.fromstring(archive.read("word/document.xml"))
+        text = " ".join(
+            node.text or ""
+            for node in document_xml.iter()
+            if node.tag.endswith("}t")
+        )
+        self.assertIn("14/12/2026", text)
+        self.assertIn("20/12/2026", text)
+        self.assertIn("parsial; data hingga 14/12/2026", text)
+        self.assertIn("median per pass", text)
+        self.assertIn("Timothy Pratt", text)
+        self.assertIn("ISBN 9780471429128", text)
+        self.assertIn("status command sukses/gagal", text)
+        self.assertIn("tidak dapat dihitung", text)
+
+    def test_only_latest_incomplete_calendar_week_is_labeled_partial(self):
+        frame = pd.DataFrame(
+            {
+                "timestamp_log": [
+                    "2026-12-07 10:00:00",
+                    "2026-12-14 10:00:00",
+                    "2026-12-23 10:00:00",
+                ],
+                "telemetry_type": ["PCU", "PCU", "PCU"],
+                "pass_id": ["week-2", "week-3", "week-4"],
+                "u_umpb_v": [15.0, 15.1, 15.2],
+            }
+        )
+        complete = build_weekly_report_docx(
+            prepare_weekly_report(frame, pd.Timestamp("2026-12-07"))
+        )
+        partial = build_weekly_report_docx(
+            prepare_weekly_report(frame, pd.Timestamp("2026-12-21"))
+        )
+
+        from zipfile import ZipFile
+        from xml.etree import ElementTree
+
+        def document_text(content):
+            with ZipFile(BytesIO(content)) as archive:
+                root = ElementTree.fromstring(archive.read("word/document.xml"))
+            return " ".join(
+                node.text or ""
+                for node in root.iter()
+                if node.tag.endswith("}t")
+            )
+
+        self.assertNotIn("parsial; data hingga", document_text(complete))
+        self.assertIn("parsial; data hingga 23/12/2026", document_text(partial))
+
+    def test_weekly_comparison_uses_pass_medians_and_reports_bootstrap_interval(self):
+        rows = []
+        for index, value in enumerate((0.0, 10.0, 20.0, 30.0, 40.0)):
+            count = 20 if index == 0 else 1
+            for sample in range(count):
+                rows.append({
+                    "timestamp_log": f"2026-12-07 10:{index:02d}:{sample:02d}",
+                    "telemetry_type": "PCU",
+                    "pass_id": f"previous-{index}",
+                    "u_umpb_v": value,
+                    "temp_mid_c": 20.0 + index,
+                })
+        for index, value in enumerate((10.0, 20.0, 30.0, 40.0, 50.0)):
+            rows.append({
+                "timestamp_log": f"2026-12-14 11:{index:02d}:00",
+                "telemetry_type": "PCU",
+                "pass_id": f"current-{index}",
+                "u_umpb_v": value,
+                "temp_mid_c": 25.0 + index,
+            })
+
+        frame = pd.DataFrame(rows)
+        first = prepare_weekly_report(frame, pd.Timestamp("2026-12-14"))
+        second = prepare_weekly_report(frame, pd.Timestamp("2026-12-14"))
+        metric = first.metric_summary.loc[
+            first.metric_summary["Kolom sumber"] == "u_umpb_v"
+        ].iloc[0]
+        repeated_metric = second.metric_summary.loc[
+            second.metric_summary["Kolom sumber"] == "u_umpb_v"
+        ].iloc[0]
+
+        self.assertEqual(metric["Median minggu ini"], 30.0)
+        self.assertEqual(metric["Median minggu sebelumnya"], 20.0)
+        self.assertEqual(metric["Perubahan median"], 10.0)
+        self.assertEqual(metric["Pass minggu ini"], 5)
+        self.assertEqual(metric["Pass minggu sebelumnya"], 5)
+        temperature = first.metric_summary.loc[
+            first.metric_summary["Kolom sumber"] == "temp_mid_c"
+        ].iloc[0]
+        self.assertTrue(pd.isna(temperature["Perubahan median [%]"]))
+        self.assertLessEqual(
+            metric["CI95% perubahan median antar-pass bawah"], 10.0
+        )
+        self.assertGreaterEqual(
+            metric["CI95% perubahan median antar-pass atas"], 10.0
+        )
+        self.assertEqual(
+            metric["CI95% perubahan median antar-pass bawah"],
+            repeated_metric["CI95% perubahan median antar-pass bawah"],
+        )
+        self.assertEqual(
+            metric["CI95% perubahan median antar-pass atas"],
+            repeated_metric["CI95% perubahan median antar-pass atas"],
+        )
+
+    def test_calendar_week_crossing_month_is_named_by_majority_days(self):
+        start = pd.Timestamp("2026-11-30")
+
+        self.assertIn("Minggu 1", format_week_label(start))
+        self.assertIn("202612_Week_1", weekly_report_filename(start))
+
+    def test_summarizes_all_numeric_payload_channels_without_ltt_alias_duplicates(self):
+        frame = pd.DataFrame(
+            {
+                "timestamp_log": [
+                    "2026-12-07 10:00:00",
+                    "2026-12-07 10:00:01",
+                    "2026-12-14 10:00:00",
+                    "2026-12-14 10:00:01",
+                ],
+                "telemetry_type": ["LTT", "LTT", "LTT", "LTT"],
+                "pass_id": ["prev", "prev", "current", "current"],
+                "css_x_plus_ma": [10.0, 10.0, 20.0, 20.0],
+                "ltt_css_xp": [10.0, 10.0, 20.0, 20.0],
+                "ltt_i_qf_0": [1.0, 2.0, 3.0, 4.0],
+            }
+        )
+
+        report = prepare_weekly_report(frame, pd.Timestamp("2026-12-14"))
+
+        ltt_columns = report.metric_summary.loc[
+            report.metric_summary["Payload"] == "LTT", "Kolom sumber"
+        ].tolist()
+        self.assertIn("css_x_plus_ma", ltt_columns)
+        self.assertNotIn("ltt_css_xp", ltt_columns)
+        self.assertIn("ltt_i_qf_0", ltt_columns)
+
+    def test_cross_payload_association_uses_same_pass_medians_and_minimum_passes(self):
+        rows = []
+        for index in range(6):
+            pass_id = f"pass-{index}"
+            timestamp = f"2026-12-14 10:0{index}:00"
+            rows.extend(
+                [
+                    {
+                        "timestamp_log": timestamp,
+                        "telemetry_type": "PCU",
+                        "pass_id": pass_id,
+                        "batt_1_ma": float(index + 1),
+                    },
+                    {
+                        "timestamp_log": timestamp,
+                        "telemetry_type": "ACS",
+                        "pass_id": pass_id,
+                        "wheel_x_speed_rpm": float(index + 1),
+                    },
+                ]
+            )
+
+        report = prepare_weekly_report(pd.DataFrame(rows), pd.Timestamp("2026-12-14"))
+        match = report.association_summary.loc[
+            (report.association_summary["Parameter A"] == "Arus baterai 1 [mA]")
+            & (report.association_summary["Parameter B"] == "wheel_x_speed_rpm")
+        ].iloc[0]
+
+        self.assertEqual(match["Pass berpasangan"], 6)
+        self.assertAlmostEqual(match["Spearman rho antar-median pass"], 1.0)
+        self.assertEqual(match["Status"], "Eksploratif; sampel kecil")
 
 
 class TelemetryOverviewTests(unittest.TestCase):
