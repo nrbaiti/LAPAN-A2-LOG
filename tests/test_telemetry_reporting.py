@@ -387,6 +387,7 @@ class WeeklyReportTests(unittest.TestCase):
                     "pass_id": f"previous-{index}",
                     "u_umpb_v": value,
                     "temp_mid_c": 20.0 + index,
+                    "q4": 0.05724,
                 })
         for index, value in enumerate((10.0, 20.0, 30.0, 40.0, 50.0)):
             rows.append({
@@ -395,6 +396,7 @@ class WeeklyReportTests(unittest.TestCase):
                 "pass_id": f"current-{index}",
                 "u_umpb_v": value,
                 "temp_mid_c": 25.0 + index,
+                "q4": 1.0,
             })
 
         frame = pd.DataFrame(rows)
@@ -416,6 +418,10 @@ class WeeklyReportTests(unittest.TestCase):
             first.metric_summary["Kolom sumber"] == "temp_mid_c"
         ].iloc[0]
         self.assertTrue(pd.isna(temperature["Perubahan median [%]"]))
+        quaternion = first.metric_summary.loc[
+            first.metric_summary["Kolom sumber"] == "q4"
+        ].iloc[0]
+        self.assertTrue(pd.isna(quaternion["Perubahan median [%]"]))
         self.assertLessEqual(
             metric["CI95% perubahan median antar-pass bawah"], 10.0
         )

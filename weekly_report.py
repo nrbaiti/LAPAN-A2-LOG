@@ -334,7 +334,12 @@ def _is_percent_interpretable(column: str, previous_median: float) -> bool:
         "_ra", "_de", "_az", "roll", "pitch", "yaw", "quaternion", "temp_",
         "north_", "zenith", "zen_diff", "sat_y_", "sat_z_",
     )
-    return previous_median > 0 and not any(token in column.lower() for token in non_ratio_tokens)
+    normalized_column = column.lower()
+    return (
+        previous_median > 0
+        and normalized_column not in {"q1", "q2", "q3", "q4"}
+        and not any(token in normalized_column for token in non_ratio_tokens)
+    )
 
 
 def _pass_medians_by_column(
